@@ -1,0 +1,315 @@
+---
+title: "NYPD Shooting Project"
+subtitle: "A look into temporal patterns on shooting incidents, and factors of identifying perpetrators"
+author: "HSM"
+date: "2026-03-28"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+<style>
+p {
+  text-indent: 30px;
+}
+</style>
+
+
+## Project Overview
+This report documents the analysis of the NYPD Shootind Incident Data (Historic), which records shootings from 2006 to the end of the previous calendar year. This data is manually extracted every quarter. Each record represents a shooting incident in NYC and includes information about the event, the location and time of occurrence. Additionally, information relating to the suspect and victim demographis are included. The objective of the analysis is to explore long-term trends and temporal patterns in shooting incidents, specifically focusing on 2020, and how these and other factors played into perpetrator identification rates.
+
+## Data Import
+The following code pulls the dataset directly from the website using the CSV URL. This ensures that anyone running this code will have access to the same data without needing to download a local file. 
+
+```{r import_data, message=FALSE}
+# load tidyverse for data cleaning
+library(tidyverse)
+library(lubridate)
+
+# define the URL for data
+url <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+
+# import the data
+shooting_data <- read_csv(url, col_types = cols(.default = "c"))
+
+# convert daya types and remove unnecessary columns
+shooting_data_clean <- shooting_data %>%
+  #convert dates 
+  mutate(OCCUR_DATE = mdy(OCCUR_DATE)) %>%
+  mutate(across(c(BORO, STATISTICAL_MURDER_FLAG, PERP_AGE_GROUP, PERP_SEX, 
+                  PERP_RACE, VIC_AGE_GROUP, VIC_SEX, VIC_RACE), as.factor)) %>%
+  mutate(PERP_IDENTIFIED = ifelse(
+    (is.na(PERP_RACE) | grepl("^$|^Unknown$|null|unknown|U| +", PERP_RACE, ignore.case = TRUE)) &
+    (is.na(PERP_AGE_GROUP) | grepl("^$|^Unknown$|null|unknown|U| +", PERP_AGE_GROUP, ignore.case = TRUE)) &
+    (is.na(PERP_SEX) | grepl("^$|^Unknown$|null|unknown|U| +", PERP_SEX, ignore.case = TRUE)),
+    "No", "Yes"
+  )) %>%
+  mutate(PERP_IDENTIFIED = replace_na(PERP_IDENTIFIED, "No")) %>%
+  # remove excess columns
+  select(-c(X_COORD_CD, Y_COORD_CD, Latitude, Longitude, Lon_Lat, LOCATION_DESC, 
+             LOC_OF_OCCUR_DESC, LOC_CLASSFCTN_DESC))
+# count missing data
+colSums(is.na(shooting_data_clean))
+
+# total indicents 
+total_incidents <- nrow(shooting_data_clean)
+print(paste("Total incidents in dataset:", total_incidents))
+
+#display summary of the data to confirm successful import
+summary(shooting_data_clean)
+head(shooting_data_clean)
+```
+### Handling Missing Data
+The summary above shos that there is missing data, particularly in the perpetrator demographics (PERP_AGE_GROUP, PERP_SEX, PERP_RACE).
+Using colSums(is.na()) shows that while there are 0 missing information on victims, perpetrator demographics are missing in over 9000 cases. I plan to handle this by keeping these rows in the dataset, as the incidents are still pertinent to the analysis, and want to keep an accurate count of total incidents. I will treat the missing values as "UNKNOWN" categories during my visualizations so that rhe record of the shooting is not lost. 
+
+# Rate of shootings dependent on time/day
+```{r time_visualization, message=FALSE, fig.align='center', fig.width=10}
+#Prepare our data for time/day map
+shooting_time_density <- shooting_data_clean %>%
+  mutate(hour = hour(hms(OCCUR_TIME)),
+         day_of_week = wday(OCCUR_DATE, label = TRUE, abbr = TRUE, week_start = 6)) %>%
+  group_by(day_of_week, hour) %>%
+  summarize(count = n(), .groups = 'drop')
+
+# create visualization
+ggplot(shooting_time_density, aes(x = hour, y = day_of_week, fill = count)) +
+  geom_tile(color = "white", linewidth = 0.2) + # add border
+  scale_fill_viridis_c(option = "plasma", direction = -1) +
+  labs(
+    title = "Time Density Map of NYPD Shooting Incidents by Time and Day",
+    subtitle = "Incidents clustered by Hr and Day",
+    x = "Hour of Day",
+    y = "Day of Week",
+    fill = "Total Shootings",
+    caption = "Data Source: City of New York"
+  ) +
+  scale_x_continuous(breaks = seq(0, 23, by = 2)) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    plot.subtitle = element_text(size = 11, hjust = 0.5),
+    axis.text = element_text(color = "black"),
+    panel.grid.major = element_blank(),
+    legend.position = "bottom",
+    legend.key.width = unit(1.5, "cm")
+  )
+```
+
+### A Comment on our first graphic
+Looking at the time-day graphic, it becomes clear that weekend evenings tend to have the most shootings. This aligns with my initial hypothesis that weekends would see more violence.
+However, a more novel finding has developed from our graphic, showing that the number of shootings on Monday at 22:00 seem to be equal Friday at 22:00. With a little investigation, the data shows there are actually more shootings Monday night then Friday night. This contradicts my initial hypothesis that weekend eveings would having the most shooting incidents (what I would consider Friday night to Sunday 23:59). To answer why this may be, there could be many reasons for this: clerical issues, late reporting, or extended weekend holidays (Labor Day and Memorial Day). 
+
+```{r monday_friday, message = FALSE}
+specific_counts_mf <- shooting_data_clean %>%
+  mutate(hour = hour(hms(OCCUR_TIME)),
+         day_of_week = wday(OCCUR_DATE, label = TRUE, abbr = FALSE, week_start = 1)) %>%
+  filter(hour == 22, day_of_week %in% c("Monday", "Friday")) %>%
+  group_by(day_of_week) %>%
+  summarize(total_shootings = n())
+
+print(specific_counts_mf)
+```
+
+## The effect of COVID on yearly shootings
+```{r covid_yearly_shootings, message=FALSE, warning=FALSE, fig.align='center', fig.width=10}
+yearly_shootings <- shooting_data_clean %>%
+  mutate(year = year(OCCUR_DATE)) %>%
+  group_by(year) %>%
+  summarize(total_incidents = n(), .groups = 'drop')
+
+#plot of yearly shooting
+ggplot(yearly_shootings, aes(x = year, y = total_incidents)) +
+  geom_line(color = '#721f81', linewidth = 1.0) +
+  geom_point(aes(color = total_incidents), size = 2) +
+  scale_color_viridis_c(option = 'plasma', direction = -1) + 
+  geom_vline(xintercept = 2020, linetype = "dashed", color = "black", linewidth = 0.5) +
+  annotate("text", x = 2019.5, y = max(yearly_shootings$total_incidents),
+          label = "2020 COVID Trend Shift",
+          angle = 90,
+          vjust = -0.5,
+          hjust = 1.0,
+          size = 3.5,
+          fontface = "bold") +
+  labs(
+    title = "Annual Shooting Incidents in NYC (2006-Present)",
+    substitle = "Yearly Shooting Incidents Counts and the 2020 Inflection",
+    x = "Year",
+    y = "Total Incidents",
+    color = "Incident Volume",
+    caption = "Data Source: City of Newyork"
+  ) +
+  scale_x_continuous(breaks = seq(2006, 2024, by = 2)) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    plot.subtitle = element_text(size = 11, hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+
+
+# inflection point numerics
+comparison_table <- shooting_data_clean %>%
+  mutate(year = year(OCCUR_DATE)) %>%
+  filter(year %in% c(2017, 2018, 2019, 2020)) %>%
+  group_by(year) %>%
+  summarize(total_shootings = n()) %>%
+  # Calculate change from the previous year
+  mutate(yearly_change = total_shootings - lag(total_shootings),
+         percent_change = (yearly_change / lag(total_shootings)) * 100)
+
+# table
+library(knitr)
+library(kableExtra)
+comparison_table %>% 
+  kbl(col.names = c("Year", "Total Shootings", "Yearly Change", "Percent Change"),
+      caption = "<center><strong style='color: black;'>NYC Shooting Trends: 2017-2020</strong></center>",
+      escape = FALSE,
+      align = "c",
+      digits = 1) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#721f81") %>%
+  column_spec(1:4, width = "3cm")
+```
+
+### Analysis of the Yearly Shooting Incidents and the 2020 Inflection
+Looking at the visual above, it's clear that from 2006 until 2019, the yearly shooting incidents in New York City were trending downwards. However, 2020 represents a dramatic inflection where shooting incidents surged to 1948, effectively doubling the 967 shootings recorded in 2019.  
+&nbsp;&nbsp;&nbsp;&nbsp; The inflection was likely due to the compound stressors of the COVID pandemic, including disruptions such as lockdowns, and changes to policing and judicial operations. The inflection aslo highlights how the abrupt onset of the pandemic caused a disruption to the progression of public safety. Furthermore, the rapid surge in shootings could have overwhelmed police department resources during this time period, as crime increased, investigation activity decreased and case processing slowed.  
+&nbsp;&nbsp;&nbsp;&nbsp; *With this in mind*, a question from the preliminary data investigation reappears: are police getting better at identifying suspects, or did the 2020 inflection trend make it more difficult to identify suspects?  
+
+# The UNKNOWN 
+```{r perp_unknown, message=FALSE}
+# calc the percentage of perpetrators that are UNKNOWN by year
+percent_perp_unknown <- shooting_data_clean %>%
+  mutate(year = year(OCCUR_DATE)) %>%
+  group_by(year) %>%
+  summarize(
+    total_incidents = n(),
+    unidentified_count = sum(PERP_IDENTIFIED == "No"),
+    percent_unidentified = (unidentified_count / total_incidents) * 100,
+    .groups = 'drop'
+  )
+
+avg_unidentified <- mean(percent_perp_unknown$percent_unidentified, na.rm = TRUE)
+#plot UNKNOWN data
+ggplot(percent_perp_unknown, aes(x = year, y = percent_unidentified)) +
+  geom_line(color = "#721f81", linewidth = 1) +
+  geom_point(aes(color = percent_unidentified), size = 2) +
+  scale_color_viridis_c(option = "plasma", direction = -1)+
+  
+  geom_hline(yintercept = avg_unidentified, linetype = 'dashed', color ='purple', linewidth = 0.5) +
+  geom_vline(xintercept = 2020, linetype = 'dashed', color = 'black', linewidth = 0.5) +
+  annotate("text", x = 2008, y = avg_unidentified + 2,
+           label = paste0("Avg: ", round(avg_unidentified,1), "%"),
+           color = "red", fontface = "italic") +
+  scale_x_continuous(
+    breaks = seq(2006, 2026, by = 2)
+  ) +
+  labs(
+    title = "Percentage of Completely Unidentified Perpetrators (2006-2025)",
+    subtitle = "Cases where the Age, Sex and Race are unknown",
+    x = "Year",
+    y = "Percent Unidentified"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    plot.subtitle = element_text(size = 11, hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.key.width = unit(1.5, "cm")
+  )
+
+perp_identified_table <- percent_perp_unknown %>%
+  as.data.frame() %>%
+  select(year, total_incidents, unidentified_count, percent_unidentified)
+
+row_2020 <- which(perp_identified_table$year == 2020)
+
+perp_identified_table %>%
+  kbl(col.names = c("Year", "Total Incidents", "Unidentified Count", "Percent Unidentified"),
+      caption = "<center><strong style='color: black;'>NYC Perpetrator Identification Rate (2006-2026)</strong></center>",
+      escape = FALSE,
+      align = "c",
+      digits = 1
+      ) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#721f81") %>%
+  column_spec(1, width = "2cm") %>%
+  column_spec(1:4, width = "4cm")
+```
+### Analysis of the UNKNOWN perpetrators
+The analysis of the completely unidentified perpetrators in NYC shooting incidents reveals an inflection during 2020. This was expected, as our prior investigation into COVID showed something similar. Here, identification could have been lower due to multifaceted factors, such as: masks, decrease in witnesses due to lockdowns, shifts in both policing policy and community reporting. 
+Interestingly, the years immediately following 202 sad a slight decline in the unidentified rate, the data shows a resurrgence in recent years, indicating the investigative app may continue. 
+There were some additional stand out observations. From 2006 to 2008, the rate of unidentified perpetrators during this early period was notably low, only 22-25.5%. This was significantly lower than the historical average, roughly 44%. Furthermore, as noted there was a dramatic increase of unidentified perpetrators between 2019 and 2020 of 10%. However, between 2008 and 2009 the increase of unidentified perpetrators was a 12% increase.
+Although the data shows that COVID may have created a disruption, the ability to identify perpetrators has fluctuated at similar rates in the past, suggesting that various policy or social changes may have impacted investigations before the pandemic. 
+
+## Conclusion and Bias 
+In this project, timing, global events, and data quality painted a picture of New York's public safety landscape. Looking to our results on timing, although data confirmed that shooting incidents peak on weekends, a notable annomaly exists on Mondays at 10 PM, where the incident volume actually mirrors Friday nights. 
+Additionally, there is a dramatic surge in shooting incidents that occured in 2020, which marks the reversal of nearly a decade of decrease. The data showed that shooting incidents more than doubled from 967 shootings in 2019 to 1948 in 2020.
+Following the same trend and time of inflection, the percent of unidentified perpetrators rose with total volume of incidents. It's likely that the system was overwhelmed by volume of shooting incidents, and other factors, that led to the increased inability to capture perpetrator data.
+From the data, 2020 created a difficult time for New York with the increase of shooting incidents and decrease in investigative resolutions. While shooting incidents have trended to a recent low, 2020 is still a crucial benchmark for understanding system stressors impact. 
+
+Looking into the data on Day/Time for shooting incident occurence, there could be possible bias from report lag, detection, and caused by long weekends (ie, Monday can be included in long weekends). Also, during COVID, New York was facing staffing shortages due to de-policing, policy and judical bias stemming from bail and jail policies in place to stop the spread of covid. As for, the unidentifed perpetrators, I created a composite flag to build a perpetrator identification, it does not account for shooting incidents coming to maturity (ie. there are still pending cases) or that witnesses may choose not to provide a description to authorities. 
+
+# Modeling the "UNKNOWN"
+Here we look at some factors that may predict the likelihood of prepetrators remaining unknown. 
+
+```{r model_unknown, message=FALSE}
+library(broom)
+# get data for model
+model_unknown_data <- shooting_data_clean %>%
+  mutate(
+    is_identified = ifelse(PERP_IDENTIFIED == "Yes", 1, 0),
+    hour = hour(hms(OCCUR_TIME)),
+    day_of_week = wday(OCCUR_DATE, label = TRUE, abbr = FALSE),
+    day_of_week = relevel(factor(as.character(day_of_week)), ref = "Friday"),
+    year = year(OCCUR_DATE)
+  )
+
+# create model
+perp_model <- glm(is_identified ~ BORO + hour + day_of_week + year,
+                  data = model_unknown_data,
+                  family = "binomial")
+
+
+tidy(perp_model) %>%
+  mutate(significant = ifelse(p.value < 0.05, "Yes", "No")) %>%
+  kbl(col.names = c("Term", "Estimate", "Std. Error", "Statistic", "P-Value", "Significant"),
+      caption = "<center><strong style='color: black; font-size: 18px;'>Logistic Regression: Predictors of Perpetrator Identification</strong></center>",
+      escape = FALSE,
+      align = "c",
+      digits = 4) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  
+  row_spec(0, bold = TRUE, color = "white", background = "#721f81") %>%
+  column_spec(1, width = "5cm") %>%
+  column_spec(2:6, width = "3cm")
+```
+
+
+## Analysis of our model
+From our table, Monday shows an estimate of -0.132, meaning that on Monday a perpetrator is about 13% less likely to be identified than on Friday, even when borough and time of day are held constant. Additionally, with a p-value of 0.0037859, there is only about a 0.3% chance that this result is due to random variation. Ultimately, Monday is a statistically significant predictor of decreased perpetrator identification compared to our baseline of Friday. This supports our earlier hypothesis that Monday is worse for identifying perpetrators.
+
+However, it is important to note that the worst day overall for identifying perpetrators is actually Sunday. The estimate of -0.1786 means that a shooter is about 83.6% as likely to be identified as one on Friday, representing a 16.4% decrease. This result is also statistically significant, with a p-value of 0.000033, or a 0.0033% chance of occurring randomly.
+
+An interesting pattern appears when looking at hour across all days of the week: as the hours increase into the late night, identification rates actually increase. With an estimate of 0.012, this suggests that for each additional hour (from 0 to 23), the odds of identifying a perpetrator increase by about 1.2%. The p-value here is effectively 0.0000, indicating that this trend is statistically significant across the dataset.
+
+Moving on to year, an estimate of -0.045 indicates that each year the odds of identifying a perpetrator decrease by about 4.4%. This implies that from 2006 to 2024, there has been an overall decrease of roughly 55.7% in identification rates. With a p-value of 0.0000, this result is also statistically significant.
+
+Lastly, looking at boroughs, we see the largest differences for Staten Island and Brooklyn, relative to our baseline of the Bronx. Staten Island has an estimate of 0.6705494, meaning perpetrators are about 95% more likely to be identified there than in the Bronx, with a p-value of 0.0000 indicating statistical significance. In contrast, Brooklyn has an estimate of -0.408710 and a p-value of 0.0000, meaning perpetrators are about 34% less likely to be identified. Manhattan, with an estimate of 0.1666691 and a p-value of 0.0000334, shows an 18% higher likelihood of identification compared to the Bronx. Finally, Queens has an estimate of -0.1159802 and a p-value of 0.0022401, meaning perpetrators are about 11% less likely to be identified than in the Bronx.
+
+It is important to acknowledge potential bias in this analysis. We are only examining shootings that have been reported, and more recent cases may still be unresolved. For example, an incident in 2024 has not had as much time for investigation as one from 2006, which may partially explain the observed decrease in identification rates over time.
